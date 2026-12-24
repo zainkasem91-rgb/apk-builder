@@ -12,6 +12,17 @@ GRADLE_CMD="${GRADLE_CMD:-gradle}"
 LABEL="${VERSION_LABEL:-build}"
 mkdir -p "$OUTDIR"
 
+# --- FIX: Replace Aliyun Maven mirrors with official Google/Maven Central repos ---
+for dir in "$PROJ" "$HERE"; do
+  if [ -d "$dir" ]; then
+    find "$dir" -type f \( -name '*.gradle' -o -name '*.gradle.kts' -o -name '*.properties' \) -exec sed -i \
+      -e 's#https\?://maven\.aliyun\.com/repository/google#https://dl.google.com/dl/android/maven2#g' \
+      -e 's#https\?://maven\.aliyun\.com/repository/public#https://repo1.maven.org/maven2#g' \
+      -e 's#https\?://maven\.aliyun\.com/repository/central#https://repo1.maven.org/maven2#g' \
+      -e 's#https\?://maven\.aliyun\.com/repository/gradle-plugin#https://plugins.gradle.org/m2#g' {} + 2>/dev/null || true
+  fi
+done
+
 # local.properties: point at the runner's Android SDK and pass your Gemini key if you set one.
 LP="$PROJ/local.properties"
 touch "$LP"
