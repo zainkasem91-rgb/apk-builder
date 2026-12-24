@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export NPM_CONFIG_LEGACY_PEER_DEPS=true
 # Builds an AI Studio web app (React/Vite or plain HTML) and wraps it in a native
 # Android shell with Capacitor. Prints nothing secret. Writes android_dir to $GITHUB_OUTPUT.
 # Env: KIND (web|static), ROOT, APP_NAME, APP_ID, PERMISSIONS, GEMINI_API_KEY (optional), CAP_MAJOR.
