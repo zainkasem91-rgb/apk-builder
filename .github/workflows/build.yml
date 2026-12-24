@@ -1,0 +1,161 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'signing/**'
+      - 'LICENSE'
+  workflow_dispatch:
+    inputs:
+      zip_url:
+        description: 'Optional: direct https link to your AI Studio ZIP'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-apk
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # lets us pick the ZIP you uploaded most recently
+
+      - name: Find and unpack your app
+        id: app
+        env:
+          ZIP_URL: ${{ inputs.zip_url }}
+        run: bash .github/scripts/prepare.sh
+
+      - uses: actions/setup-java@v4
+        if: steps.app.outputs.kind != 'none'
+        with:
+          distribution: temurin
+          java-version: ${{ steps.app.outputs.java_version }}
+
+      - uses: actions/setup-node@v4
+        if: steps.app.outputs.kind != 'none' && steps.app.outputs.kind != 'android'
+        with:
+          node-version: '24'
+
+      - uses: gradle/actions/setup-gradle@v4
+        if: steps.app.outputs.kind != 'none' && steps.app.outputs.kind == 'android'
+        with:
+          gradle-version: ${{ steps.app.outputs.gradle_version }}
+
+      - name: Set up signing
+        if: steps.app.outputs.kind != 'none'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: bash .github/scripts/signing.sh
+
+      - name: Save the new signing key (locked) to the repo
+        if: steps.app.outputs.kind != 'none' && env.AS2APK_NEW_KEY == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add signing/release.jks.enc
+          git commit -m "Save locked signing key [skip ci]"
+          git pull --rebase --quiet origin main
+          git push origin HEAD:main
+
+      - name: Wrap web app for Android
+        id: wrap
+        if: steps.app.outputs.kind != 'none' && steps.app.outputs.kind != 'android'
+        env:
+          KIND: ${{ steps.app.outputs.kind }}
+          ROOT: ${{ steps.app.outputs.root }}
+          APP_NAME: ${{ steps.app.outputs.app_name }}
+          APP_ID: ${{ steps.app.outputs.app_id }}
+          PERMISSIONS: ${{ steps.app.outputs.permissions }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: bash .github/scripts/web-wrap.sh
+
+      - name: Build APK
+        if: steps.app.outputs.kind != 'none'
+        env:
+          GRADLE_CMD: ${{ steps.app.outputs.kind == 'android' && 'gradle' || './gradlew' }}
+          FILE_BASE: ${{ steps.app.outputs.file_base }}
+          VERSION_LABEL: build-${{ github.run_number }}
+          AS2APK_VERSION_CODE: ${{ steps.app.outputs.version_code }}
+          AS2APK_VERSION_NAME: ${{ steps.app.outputs.version_name }}
+          AS2APK_APP_ID: ${{ steps.app.outputs.kind == 'android' && steps.app.outputs.app_id || '' }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          BUILD_DIR: ${{ steps.app.outputs.kind == 'android' && steps.app.outputs.root || steps.wrap.outputs.android_dir }}
+        run: bash .github/scripts/gradle-build.sh "$BUILD_DIR"
+
+      # Short retention keeps you under the free storage quota. The Release below keeps the APK.
+      - uses: actions/upload-artifact@v4
+        if: steps.app.outputs.kind != 'none'
+        with:
+          name: apk
+          path: out/
+          retention-days: 3
+
+      - name: Publish as a GitHub Release
+        if: steps.app.outputs.kind != 'none'
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_NAME: ${{ steps.app.outputs.app_name }}
+          TAG: build-${{ github.run_number }}
+        run: |
+          {
+            echo "**$APP_NAME**, build ${{ github.run_number }} ($APK_TYPE)"
+            echo
+            echo "On your phone: tap the .apk below, then allow installs from your browser if asked."
+            echo
+            echo 'SHA-256:'
+            echo '```'
+            (cd out && sha256sum ./*)
+            echo '```'
+          } > "$RUNNER_TEMP/notes.md"
+          gh release create "$TAG" out/* --target "$GITHUB_SHA" --title "$APP_NAME build ${{ github.run_number }}" \
+            --notes-file "$RUNNER_TEMP/notes.md" --latest
+          echo "url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG" >> "$GITHUB_OUTPUT"
+          # Keep only the 10 newest builds so the Releases page stays tidy.
+          gh release list --limit 100 --json tagName -q '.[].tagName' | grep '^build-' | sort -t- -k2 -n -r \
+            | tail -n +11 | xargs -r -I{} gh release delete {} --yes --cleanup-tag
+
+      - name: Summary
+        if: steps.app.outputs.kind != 'none'
+        run: |
+          {
+            echo "## ✅ Your APK is ready"
+            echo "[Open the release and download the APK](${{ steps.release.outputs.url }})"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Send APK to Telegram
+        if: always() && steps.app.outputs.kind != 'none'
+        env:
+          TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+          APP_NAME: ${{ steps.app.outputs.app_name }}
+          JOB_STATUS: ${{ job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          [ -n "$TG_TOKEN" ] && [ -n "$TG_CHAT" ] || exit 0
+          APK="$(find out -name "*.apk" 2>/dev/null | head -1)"
+          if [ "$JOB_STATUS" = success ] && [ -n "$APK" ] && [ "$(stat -c %s "$APK")" -lt 50000000 ]; then
+            curl -sS --fail "https://api.telegram.org/bot${TG_TOKEN}/sendDocument" \
+              --form-string "chat_id=${TG_CHAT}" \
+              --form-string "caption=${APP_NAME:-App} build ${{ github.run_number }} is ready" \
+              -F "document=@${APK}" > /dev/null
+          else
+            curl -sS --fail "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
+              --form-string "chat_id=${TG_CHAT}" \
+              --form-string "text=${APP_NAME:-App} build ${{ github.run_number }}: ${JOB_STATUS}. ${RUN_URL}" > /dev/null
+          fi

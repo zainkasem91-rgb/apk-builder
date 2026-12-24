@@ -1,0 +1,6 @@
+node_modules/
+out/
+*.jks
+*.keystore
+.env
+.env.local

@@ -1,0 +1,25 @@
+name: Bug report
+description: Something in AI Studio to APK does not work as described
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for the report! Never paste keystore passwords, bot tokens or API keys here.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Build log
+      description: The failing step from the Actions tab (check that no secret is in it).
+      render: text
+  - type: input
+    id: setup
+    attributes:
+      label: Your setup
+      placeholder: Termux / AndroidIDE / browser only, phone model

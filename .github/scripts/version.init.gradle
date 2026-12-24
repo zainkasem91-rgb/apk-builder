@@ -1,0 +1,18 @@
+// Gives every build a higher versionCode (so phones and Play accept updates) without
+// editing your project's own build files. Optional: package id and versionName.
+def code = System.getenv('AS2APK_VERSION_CODE')
+def name = System.getenv('AS2APK_VERSION_NAME')
+def appId = System.getenv('AS2APK_APP_ID')
+
+allprojects {
+    plugins.withId('com.android.application') {
+        def components = extensions.getByName('androidComponents')
+        components.onVariants(components.selector().all()) { variant ->
+            if (appId) variant.applicationId.set(appId)
+            variant.outputs.each { output ->
+                if (code) output.versionCode.set(code as Integer)
+                if (name) output.versionName.set(name)
+            }
+        }
+    }
+}
